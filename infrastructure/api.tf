@@ -11,15 +11,21 @@ resource "aws_apigatewayv2_integration" "lambda" {
   payload_format_version = "2.0"
 }
 
+resource "aws_apigatewayv2_authorizer" "cognito" {
+  api_id           = aws_apigatewayv2_api.botpot.id
+  authorizer_type  = "JWT"
+  identity_sources = ["$request.header.Authorization"]
+  name             = "botpot-cognito"
+
+  jwt_configuration {
+    audience = [aws_cognito_user_pool_client.botpot.id]
+    issuer   = "https://${aws_cognito_user_pool.botpot.endpoint}"
+  }
+}
+
 resource "aws_apigatewayv2_route" "health" {
   api_id    = aws_apigatewayv2_api.botpot.id
   route_key = "GET /v1/health"
-  target    = "integrations/${aws_apigatewayv2_integration.lambda.id}"
-}
-
-resource "aws_apigatewayv2_route" "session" {
-  api_id    = aws_apigatewayv2_api.botpot.id
-  route_key = "GET /v1/sessions/{id}"
   target    = "integrations/${aws_apigatewayv2_integration.lambda.id}"
 }
 
@@ -35,4 +41,14 @@ resource "aws_lambda_permission" "gateway" {
   function_name = aws_lambda_function.api.function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_apigatewayv2_api.botpot.execution_arn}/*/*"
+}
+
+resource "aws_apigatewayv2_route" "session" {
+  api_id    = aws_apigatewayv2_api.botpot.id
+  route_key = "GET /v1/sessions/{id}"
+  target    = "integrations/${aws_apigatewayv2_integration.lambda.id}"
+
+  authorization_type   = "JWT"
+  authorizer_id        = aws_apigatewayv2_authorizer.cognito.id
+  authorization_scopes = ["openid"]
 }
