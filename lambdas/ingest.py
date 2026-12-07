@@ -235,7 +235,10 @@ def build_session(session_id, events, region, sensor_id, stats):
                     row[field] = common.to_ddb(ev[field])
             batch.put_item(Item=row)
 
-    if item.get("closed") and int(item.get("command_count", 0)) > 0 and "summary_status" not in item:
+    # Summarize sessions that did something: ran commands or transferred files. Bots often upload
+    # malware over SFTP/SCP without typing a single command.
+    did_something = int(item.get("command_count", 0)) > 0 or bool(item.get("downloads"))
+    if item.get("closed") and did_something and "summary_status" not in item:
         request_summary(session_id)
 
 

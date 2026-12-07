@@ -244,6 +244,29 @@ def test_summarizer_calls_grok_then_uses_cache(pipeline, grok):
     assert len(fake.requests) == 1
 
 
+SFTP_DROP = [  # logs in and uploads malware over SFTP without typing a single command
+    cowrie("cowrie.session.connect", "ddd444", 0, dst_port=2222, protocol="ssh"),
+    cowrie("cowrie.login.success", "ddd444", 1, username="root", password="www"),
+    cowrie("cowrie.session.file_upload", "ddd444", 2, filename="sshd", shasum="cd" * 32,
+           outfile="var/lib/cowrie/downloads/" + "cd" * 32),
+    cowrie("cowrie.session.closed", "ddd444", 3, duration_ms=3000),
+]
+
+
+def test_file_upload_without_commands_is_summarized(pipeline, grok):
+    fake = grok(FakeGrok(text="The attacker uploaded a program named sshd."))
+    ingest.process_batch([header()] + SFTP_DROP + SCANNER)
+    assert pipeline.invoked == [{"session_id": "ddd444"}]  # the scanner, which did nothing, still isn't
+    assert summarizer.handler({"session_id": "ddd444"}, None) == {"status": "done"}
+    assert f"[file upload] sshd sha256={'cd' * 32}" in fake.requests[0]["body"]["input"]
+
+    # Another bot dropping the same file reuses the summary.
+    ingest.process_batch([header()] + [dict(e, session="eee555") for e in SFTP_DROP])
+    summarizer.handler({"session_id": "eee555"}, None)
+    _, s = call_api("GET /v1/sessions/{id}", {"id": "eee555"})
+    assert s["summary_cached"] is True and len(fake.requests) == 1
+
+
 def test_summarizer_quota_and_incomplete_reply(pipeline, grok, monkeypatch):
     ingest.process_batch([header()] + ATTACK)
     fake = grok(FakeGrok())

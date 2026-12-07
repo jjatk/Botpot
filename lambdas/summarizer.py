@@ -1,10 +1,10 @@
 """summarizer: writes a plain-English summary of an attack session with xAI's Grok API.
 
 Invoked asynchronously by the session-builder with {"session_id": "..."} once a session that
-ran commands has closed. Re-run one by hand with {"session_id": "...", "force": true}.
+ran commands or transferred files has closed. Re-run one by hand with {"session_id": "...", "force": true}.
 
-Bots replay the same scripts constantly, so summaries are cached by a fingerprint of the
-command list, and a daily limit caps spend. The xAI API key lives in an SSM Parameter Store
+Bots replay the same scripts and drop the same files constantly, so summaries are cached by a
+fingerprint of the commands plus the files' hashes, and a daily limit caps spend. The xAI API key lives in an SSM Parameter Store
 SecureString (XAI_KEY_PARAMETER); it is never in code, Terraform state or Lambda settings.
 """
 
@@ -39,7 +39,8 @@ Write 2 to 4 plain-English sentences for a reader who is not a security expert:
 - what the attacker did, in order of importance;
 - what they were most likely trying to achieve (for example recruiting the device into a botnet, \
 installing a cryptocurrency miner, reconnaissance, keeping access through SSH keys or new accounts);
-- anything notable such as files they fetched or accounts they touched.
+- anything notable such as files they uploaded or downloaded (even if they never ran them) or \
+accounts they touched.
 
 Write any URL, domain or IP address in defanged form (hxxp://example[.]com, 203.0.113[.]7). \
 Plain text only: no markdown, no headings, no preamble."""
@@ -73,10 +74,14 @@ def handler(event, context):
         return {"status": "not_found"}
     events = common.query_all(f"SESSION#{session_id}", "EVENT#")
     commands = [e["input"].strip() for e in events if e.get("kind") == "command" and str(e.get("input", "")).strip()]
-    if not commands:
+    files = [f"[{e['kind']}] {e.get('shasum') or e.get('url') or e.get('filename', '')}"
+             for e in events if e.get("kind") in ("download", "upload")]
+    if not commands and not files:
         return save(session_id, "skipped")
 
-    fingerprint = hashlib.sha256("\n".join(commands).encode("utf-8")).hexdigest()
+    # Same commands and same files (by content hash) -> same summary. Command-only sessions
+    # fingerprint exactly as before, so earlier cached summaries still match.
+    fingerprint = hashlib.sha256("\n".join(commands + files).encode("utf-8")).hexdigest()
     if not force:
         cached = table.get_item(Key={"pk": f"SUMMARY#{fingerprint}", "sk": "METADATA"}).get("Item")
         if cached:

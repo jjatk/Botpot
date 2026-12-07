@@ -129,11 +129,14 @@ function loginText(s) {
   return html`<span class="muted">${s.login_attempts || 0} failed</span>`;
 }
 
+// Sessions that ran commands or transferred files get an AI summary when they end.
+const didSomething = (s) => Boolean(s.command_count || s.downloads?.length);
+
 function summaryCell(s) {
   switch (s.summary_status) {
     case "done": return html`<span class="clip" title="${s.summary}">${s.summary}</span>`;
     case "pending": return html`<span class="muted">Summarizing…</span>`;
-    case undefined: case null: return html`<span class="muted">${s.command_count ? (s.closed ? "" : "In progress") : "No commands"}</span>`;
+    case undefined: case null: return html`<span class="muted">${didSomething(s) ? (s.closed ? "" : "In progress") : "No commands"}</span>`;
     default: return html`<span class="muted">${s.summary_status.replace("_", " ")}</span>`;
   }
 }
@@ -208,11 +211,11 @@ function eventText(e) {
 async function pageSession(id) {
   const s = await api(`/v1/sessions/${encodeURIComponent(id)}`);
   const summary = {
-    done: html`<p class="summary">${s.summary}</p><p class="muted">${s.summary_cached ? "Cached: another session ran the same commands." : s.summary_model || ""}</p>`,
+    done: html`<p class="summary">${s.summary}</p><p class="muted">${s.summary_cached ? "Cached: another session ran the same commands and files." : s.summary_model || ""}</p>`,
     pending: html`<p class="muted">Summarizing this session…</p>`,
     quota_exceeded: html`<p class="muted">Today's AI summary limit is used up; this session was not summarized.</p>`,
     error: html`<p class="error">Summary failed: ${s.summary_error}</p>`,
-  }[s.summary_status] || html`<p class="muted">${s.command_count ? "Summarized when the session ends." : "No commands were run, so there is nothing to summarize."}</p>`;
+  }[s.summary_status] || html`<p class="muted">${didSomething(s) ? "Summarized when the session ends." : "No commands were run and no files were transferred, so there is nothing to summarize."}</p>`;
 
   app.innerHTML = html`
     <p><a href="#/">← Live</a></p>
@@ -227,6 +230,7 @@ async function pageSession(id) {
         <div><dt>Duration</dt><dd>${s.closed ? `${s.duration ?? "?"} s` : "still connected"}</dd></div>
         <div><dt>Login</dt><dd>${loginText(s)} <span class="muted">(${s.login_attempts || 0} attempts)</span></dd></div>
         <div><dt>Commands</dt><dd>${s.command_count || 0}</dd></div>
+        <div><dt>Files transferred</dt><dd>${s.downloads?.length || 0}</dd></div>
       </dl>
     </section>
     <section class="card"><h2>AI summary</h2>${summary}</section>
