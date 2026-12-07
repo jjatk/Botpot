@@ -49,10 +49,18 @@ def lambda_handler(event, context):
 
 
 def sensors():
+    """The current sensor in each region. A rebuilt sensor VM reports under its new instance ID, so
+    the old VM's record is left behind; keep only the latest heartbeat per region, so the old one
+    doesn't show as down forever (Terraform runs one sensor per region)."""
     now = common.now()
-    out = []
+    latest = {}
     for item in common.query_all("SENSOR"):
         seen = common.parse_ts(item.get("last_seen"))
+        best = latest.get(item.get("region"))
+        if best is None or (seen is not None and (best[0] is None or seen > best[0])):
+            latest[item.get("region")] = (seen, item)
+    out = []
+    for seen, item in latest.values():
         age = round((now - seen).total_seconds()) if seen else None
         item["age_seconds"] = age
         item["healthy"] = age is not None and age < HEALTHY_SECONDS and bool(item.get("cowrie_running"))

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Botpot sensor bootstrap (EC2 user data, rendered by Terraform: infrastructure/sensors.tf).
-# Cowrie runs in Docker on non-default ports (2222 SSH, 2223 Telnet). The host's real sshd is
-# turned off; admins use SSM Session Manager instead, so only Cowrie faces the internet.
+# Cowrie runs in Docker on non-default ports (2222 SSH, 2223 Telnet); with expose_standard_ports,
+# Docker also forwards the host's 22 and 23 to them. The host's real sshd is turned off (which
+# also frees port 22); admins use SSM Session Manager instead, so only Cowrie faces the internet.
 set -euxo pipefail
 
 systemctl disable --now sshd.service sshd.socket || true
@@ -54,6 +55,9 @@ docker rm -f cowrie || true
 # of 1, so nothing inside the container can reach the instance role's credentials.
 docker run -d --name cowrie --restart unless-stopped \
   -p 2222:2222 -p 2223:2223 \
+%{ if std_ports ~}
+  -p 22:2222 -p 23:2223 \
+%{ endif ~}
   -e COWRIE_TELNET_ENABLED=yes \
   -e COWRIE_HONEYPOT_HOSTNAME=${hostname} \
   -v cowrie-var:/cowrie/cowrie-git/var \

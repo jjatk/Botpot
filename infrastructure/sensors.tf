@@ -1,6 +1,7 @@
 # One honeypot VM per region in var.sensor_regions: Cowrie in Docker on an EC2 instance,
-# listening on 2222 (SSH) and 2223 (Telnet). Each region gets its own small VPC, so the
-# honeypot shares a network with nothing else.
+# listening on 2222 (SSH) and 2223 (Telnet), and optionally reachable on 22/23 as well
+# (var.expose_standard_ports). Each region gets its own small VPC, so the honeypot shares a
+# network with nothing else.
 
 locals {
   sensor_regions = toset(var.sensor_regions)
@@ -82,6 +83,18 @@ resource "aws_security_group" "sensor" {
     to_port     = 2223
     protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  # var.expose_standard_ports: Docker forwards 22 -> Cowrie 2222 and 23 -> Cowrie 2223.
+  dynamic "ingress" {
+    for_each = var.expose_standard_ports ? [1] : []
+    content {
+      description = "Standard SSH (22) and Telnet (23) ports, forwarded to Cowrie"
+      from_port   = 22
+      to_port     = 23
+      protocol    = "tcp"
+      cidr_blocks = ["0.0.0.0/0"]
+    }
   }
 
   egress {
@@ -172,6 +185,7 @@ resource "aws_instance" "sensor" {
     region       = each.key
     home_region  = var.home_region
     interval     = var.agent_interval_seconds
+    std_ports    = var.expose_standard_ports
   }), "\r\n", "\n")
   user_data_replace_on_change = true
 

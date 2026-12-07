@@ -28,6 +28,12 @@ variable "cowrie_image" {
   default     = "cowrie/cowrie:3.1.10"
 }
 
+variable "expose_standard_ports" {
+  description = "Also accept connections on the standard ports 22 (SSH) and 23 (Telnet), forwarded to Cowrie's 2222/2223, because most bots only try the standard ports. Cowrie itself still listens on 2222/2223 and the VM still runs no real SSH. Changing this rebuilds the sensor VMs (new public IPs)."
+  type        = bool
+  default     = false
+}
+
 variable "honeypot_hostname" {
   description = "Hostname the fake shell shows to attackers."
   type        = string

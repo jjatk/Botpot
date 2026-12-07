@@ -43,12 +43,13 @@ output "sensors" {
   description = "Each honeypot: where to attack it, how to probe it, and how to get a shell on the VM."
   value = {
     for region, instance in aws_instance.sensor : region => {
-      public_ip   = instance.public_ip
-      instance_id = instance.id
-      ssh         = "ssh -p 2222 root@${instance.public_ip}"
-      telnet      = "telnet ${instance.public_ip} 2223"
-      nmap        = "nmap -Pn -sV -p 22,23,2222,2223 ${instance.public_ip}"
-      admin_shell = "aws ssm start-session --region ${region} --target ${instance.id}"
+      public_ip      = instance.public_ip
+      instance_id    = instance.id
+      honeypot_ports = var.expose_standard_ports ? [22, 23, 2222, 2223] : [2222, 2223]
+      ssh            = "ssh -p 2222 root@${instance.public_ip}"
+      telnet         = "telnet ${instance.public_ip} 2223"
+      nmap           = "nmap -Pn -sV -p 22,23,2222,2223 ${instance.public_ip}"
+      admin_shell    = "aws ssm start-session --region ${region} --target ${instance.id}"
     }
   }
 }

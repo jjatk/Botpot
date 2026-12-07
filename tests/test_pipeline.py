@@ -164,6 +164,17 @@ def test_stale_or_missing_sensor_is_503(pipeline):
     assert status == 503 and health["sensors"][0]["healthy"] is False
 
 
+def test_replaced_sensor_vm_hides_the_old_one(pipeline):
+    ingest.process_batch([header(0, sensor_id="i-0old", public_ip="198.51.100.1",
+                                 sent_at=common.iso(common.now() - timedelta(hours=1)))])
+    ingest.process_batch([header(0, sensor_id="i-0new", public_ip="198.51.100.2")])
+    ingest.process_batch([header(0, region="eu-central-1", sensor_id="i-0eu")])
+    status, health = call_api("GET /v1/health")
+    assert status == 200 and {s["sensor_id"] for s in health["sensors"]} == {"i-0new", "i-0eu"}
+    _, sensors = call_api("GET /v1/sensors")
+    assert {s["public_ip"] for s in sensors["sensors"] if s["region"] == "us-east-1"} == {"198.51.100.2"}
+
+
 def test_api_errors(pipeline):
     assert call_api("GET /v1/sessions/{id}", {"id": "nope"})[0] == 404
     assert call_api("GET /v1/stats/{name}", {"name": "nope"})[0] == 404
