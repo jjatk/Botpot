@@ -34,6 +34,11 @@ output "summarizer_function" {
   value = aws_lambda_function.summarizer.function_name
 }
 
+output "xai_key_parameter" {
+  description = "SSM SecureString the summarizer reads the xAI API key from (you create it; see docs/DEMO.md)."
+  value       = local.xai_key_parameter
+}
+
 output "sensors" {
   description = "Each honeypot: where to attack it, how to probe it, and how to get a shell on the VM."
   value = {

@@ -1,26 +1,32 @@
-"""summarizer: writes a plain-English summary of an attack session with Claude on Amazon Bedrock.
+"""summarizer: writes a plain-English summary of an attack session with xAI's Grok API.
 
 Invoked asynchronously by the session-builder with {"session_id": "..."} once a session that
 ran commands has closed. Re-run one by hand with {"session_id": "...", "force": true}.
 
 Bots replay the same scripts constantly, so summaries are cached by a fingerprint of the
-command list, and a daily quota caps Bedrock spend.
+command list, and a daily limit caps spend. The xAI API key lives in an SSM Parameter Store
+SecureString (XAI_KEY_PARAMETER); it is never in code, Terraform state or Lambda settings.
 """
 
 import hashlib
+import json
 import logging
 import os
+import urllib.error
+import urllib.request
 
-from anthropic import AnthropicBedrockMantle, APIConnectionError, APIStatusError, BetaRefusalFallbackMiddleware
+import boto3
+from botocore.exceptions import ClientError
 
 import common
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
 
-MODEL = os.environ.get("BEDROCK_MODEL_ID", "anthropic.claude-opus-5-5")
-FALLBACK_MODEL = os.environ.get("BEDROCK_FALLBACK_MODEL_ID", "anthropic.claude-opus-4-8")
-DAILY_LIMIT = int(os.environ.get("BEDROCK_DAILY_LIMIT", "100"))
+XAI_URL = "https://api.x.ai/v1/responses"
+MODEL = os.environ.get("XAI_MODEL", "grok-4.7")
+KEY_PARAMETER = os.environ.get("XAI_KEY_PARAMETER", "/botpot-dev/xai-api-key")
+DAILY_LIMIT = int(os.environ.get("SUMMARY_DAILY_LIMIT", "100"))
 MAX_TRANSCRIPT_LINES = 300
 
 SYSTEM_PROMPT = """You are a security analyst summarizing sessions captured by an SSH/Telnet honeypot \
@@ -38,19 +44,23 @@ installing a cryptocurrency miner, reconnaissance, keeping access through SSH ke
 Write any URL, domain or IP address in defanged form (hxxp://example[.]com, 203.0.113[.]7). \
 Plain text only: no markdown, no headings, no preamble."""
 
-_client = None
+
+class SummaryError(Exception):
+    """A summary attempt failed. The message is shown on the dashboard, so it never contains the key."""
 
 
-def client():
-    global _client
-    if _client is None:
-        # The middleware retries a refused request on FALLBACK_MODEL (Bedrock has no server-side fallbacks).
-        _client = AnthropicBedrockMantle(
-            aws_region=os.environ.get("BEDROCK_REGION") or os.environ.get("AWS_REGION", "us-east-1"),
-            timeout=90.0,
-            middleware=[BetaRefusalFallbackMiddleware([{"model": FALLBACK_MODEL}])],
-        )
-    return _client
+_api_key = None
+
+
+def api_key():
+    global _api_key
+    if _api_key is None:
+        try:
+            _api_key = boto3.client("ssm").get_parameter(Name=KEY_PARAMETER, WithDecryption=True)["Parameter"]["Value"]
+        except ClientError as err:
+            code = err.response.get("Error", {}).get("Code", "error")
+            raise SummaryError(f"can't read the xAI API key from SSM parameter {KEY_PARAMETER} ({code})") from err
+    return _api_key
 
 
 def handler(event, context):
@@ -72,33 +82,63 @@ def handler(event, context):
         if cached:
             return save(session_id, "done", cached["summary"], fingerprint, cached=True)
 
-    if not common.take_quota("bedrock", DAILY_LIMIT):
+    if not common.take_quota("summaries", DAILY_LIMIT):
         return save(session_id, "quota_exceeded")
 
     try:
-        response = client().beta.messages.create(
-            model=MODEL,
-            max_tokens=16000,
-            output_config={"effort": "low"},
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": render_session(meta, events)}],
-        )
-    except (APIStatusError, APIConnectionError) as err:
+        text, model = call_grok(render_session(meta, events))
+    except SummaryError as err:
         # Don't re-raise: an async retry would only spend more quota on the same failure.
-        log.exception("Bedrock call failed for session %s", session_id)
+        log.error("summary failed for session %s: %s", session_id, err)
         return save(session_id, "error", error=str(err)[:500])
 
-    if response.stop_reason == "refusal":
-        return save(session_id, "refused")
-    text = next((b.text for b in response.content if b.type == "text"), "").strip()
-    if not text:
-        return save(session_id, "error", error=f"empty response (stop_reason={response.stop_reason})")
-
     table.put_item(
-        Item={"pk": f"SUMMARY#{fingerprint}", "sk": "METADATA", "summary": text, "model": response.model,
+        Item={"pk": f"SUMMARY#{fingerprint}", "sk": "METADATA", "summary": text, "model": model,
               "created_at": common.iso(common.now())}
     )
-    return save(session_id, "done", text, fingerprint, model=response.model)
+    return save(session_id, "done", text, fingerprint, model=model)
+
+
+def call_grok(prompt):
+    """One request to xAI's Responses API. Returns (summary text, model that wrote it)."""
+    body = {
+        "model": MODEL,
+        "instructions": SYSTEM_PROMPT,
+        "input": prompt,
+        "reasoning": {"effort": "low"},  # a short summary needs little reasoning; keeps cost and latency down
+        "max_output_tokens": 1000,       # visible text only; plenty for 2-4 sentences
+        "store": False,                  # don't keep the session on xAI's side for later retrieval
+    }
+    request = urllib.request.Request(
+        XAI_URL,
+        data=json.dumps(body).encode("utf-8"),
+        method="POST",
+        headers={"Authorization": f"Bearer {api_key()}", "Content-Type": "application/json",
+                 "User-Agent": "botpot-summarizer/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=90) as response:
+            reply = json.load(response)
+    except urllib.error.HTTPError as err:
+        detail = err.read(300).decode("utf-8", "replace").strip()
+        raise SummaryError(f"xAI API returned HTTP {err.code}: {detail}") from err
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as err:
+        raise SummaryError(f"xAI API request failed: {err}") from err
+    return extract_text(reply), reply.get("model") or MODEL
+
+
+def extract_text(reply):
+    """The visible answer: output items of type "message" -> content parts of type "output_text"."""
+    if reply.get("status", "completed") != "completed":
+        raise SummaryError(f"xAI response was {reply.get('status')}: {reply.get('incomplete_details') or reply.get('error')}")
+    text = "".join(
+        part.get("text", "")
+        for item in reply.get("output") or [] if item.get("type") == "message"
+        for part in item.get("content") or [] if part.get("type") == "output_text"
+    ).strip()
+    if not text:
+        raise SummaryError("xAI API returned no text")
+    return text
 
 
 def render_session(meta, events):

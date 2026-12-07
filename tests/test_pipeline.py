@@ -1,7 +1,9 @@
 """End-to-end tests of the processing pipeline against moto: agent batch -> ingest -> summarizer -> api."""
 
 import gzip
+import io
 import json
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -180,29 +182,47 @@ def test_sessions_pagination(pipeline):
     assert [x["session_id"] for x in page2["sessions"]] == ["s0"]
 
 
-class FakeClaude:
-    def __init__(self, stop_reason="end_turn", text="The attacker logged in as root and fetched a script."):
-        self.calls = []
-        self.reply = SimpleNamespace(stop_reason=stop_reason, model="anthropic.claude-opus-5-5",
-                                     content=[SimpleNamespace(type="thinking", thinking=""),
-                                              SimpleNamespace(type="text", text=text)])
-        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
+class FakeGrok:
+    """Stands in for urllib.request.urlopen talking to xAI's Responses API."""
 
-    def _create(self, **kwargs):
-        self.calls.append(kwargs)
-        return self.reply
+    def __init__(self, text="The attacker logged in as root and fetched a script.", status="completed", error=None):
+        self.requests = []
+        self.error = error
+        self.reply = {"model": "grok-4.7", "status": status, "output": [
+            {"type": "reasoning", "summary": []},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]},
+        ]}
+
+    def __call__(self, request, timeout=None):
+        self.requests.append({"url": request.full_url, "headers": dict(request.header_items()),
+                              "body": json.loads(request.data)})
+        if self.error:
+            raise self.error
+        return io.BytesIO(json.dumps(self.reply).encode())
 
 
-def test_summarizer_calls_claude_then_uses_cache(pipeline, monkeypatch):
-    fake = FakeClaude()
-    monkeypatch.setattr(summarizer, "client", lambda: fake)
+@pytest.fixture
+def grok(monkeypatch):
+    def use(fake):
+        monkeypatch.setattr(summarizer.urllib.request, "urlopen", fake)
+        return fake
+    monkeypatch.setattr(summarizer, "api_key", lambda: "test-key")
+    return use
+
+
+def test_summarizer_calls_grok_then_uses_cache(pipeline, grok):
+    fake = grok(FakeGrok())
     ingest.process_batch([header()] + ATTACK)
     assert summarizer.handler({"session_id": "aaa111"}, None) == {"status": "done"}
     _, s = call_api("GET /v1/sessions/{id}", {"id": "aaa111"})
-    assert s["summary"].startswith("The attacker") and s["summary_status"] == "done"
-    prompt = fake.calls[0]["messages"][0]["content"]
-    assert "$ uname -a" in prompt and "[login ok] root / admin123" in prompt and "<session>" in prompt
-    assert fake.calls[0]["output_config"] == {"effort": "low"}
+    assert s["summary"].startswith("The attacker") and s["summary_status"] == "done" and s["summary_model"] == "grok-4.7"
+
+    sent = fake.requests[0]
+    assert sent["url"] == "https://api.x.ai/v1/responses" and sent["headers"]["Authorization"] == "Bearer test-key"
+    body = sent["body"]
+    assert body["model"] == "grok-4.7" and body["instructions"] == summarizer.SYSTEM_PROMPT
+    assert body["reasoning"] == {"effort": "low"} and body["store"] is False
+    assert "$ uname -a" in body["input"] and "[login ok] root / admin123" in body["input"] and "<session>" in body["input"]
 
     # A different session running the same commands reuses the cached summary.
     replay = [dict(e, session="ccc333") for e in ATTACK]
@@ -210,29 +230,41 @@ def test_summarizer_calls_claude_then_uses_cache(pipeline, monkeypatch):
     summarizer.handler({"session_id": "ccc333"}, None)
     _, s2 = call_api("GET /v1/sessions/{id}", {"id": "ccc333"})
     assert s2["summary"] == s["summary"] and s2["summary_cached"] is True
-    assert len(fake.calls) == 1
+    assert len(fake.requests) == 1
 
 
-def test_summarizer_quota_and_refusal(pipeline, monkeypatch):
+def test_summarizer_quota_and_incomplete_reply(pipeline, grok, monkeypatch):
     ingest.process_batch([header()] + ATTACK)
+    fake = grok(FakeGrok())
     monkeypatch.setattr(summarizer, "DAILY_LIMIT", 0)
-    monkeypatch.setattr(summarizer, "client", lambda: FakeClaude())
     assert summarizer.handler({"session_id": "aaa111"}, None) == {"status": "quota_exceeded"}
+    assert fake.requests == []
 
     monkeypatch.setattr(summarizer, "DAILY_LIMIT", 5)
-    monkeypatch.setattr(summarizer, "client", lambda: FakeClaude(stop_reason="refusal", text=""))
-    assert summarizer.handler({"session_id": "aaa111", "force": True}, None) == {"status": "refused"}
+    grok(FakeGrok(status="incomplete"))
+    assert summarizer.handler({"session_id": "aaa111", "force": True}, None) == {"status": "error"}
+    _, s = call_api("GET /v1/sessions/{id}", {"id": "aaa111"})
+    assert "incomplete" in s["summary_error"]
 
 
-def test_summarizer_records_bedrock_errors(pipeline, monkeypatch):
-    import anthropic
-    import httpx2
-
-    def boom(**kwargs):
-        raise anthropic.APIConnectionError(request=httpx2.Request("POST", "https://bedrock-mantle.us-east-1.api.aws"))
-
-    monkeypatch.setattr(summarizer, "client", lambda: SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=boom))))
+def test_summarizer_records_http_errors(pipeline, grok):
+    rejected = urllib.error.HTTPError("https://api.x.ai/v1/responses", 401, "Unauthorized", {},
+                                      io.BytesIO(b'{"error": "Incorrect API key provided"}'))
+    grok(FakeGrok(error=rejected))
     ingest.process_batch([header()] + ATTACK)
     assert summarizer.handler({"session_id": "aaa111"}, None) == {"status": "error"}
     _, s = call_api("GET /v1/sessions/{id}", {"id": "aaa111"})
-    assert s["summary_status"] == "error" and s["summary_error"]
+    assert s["summary_status"] == "error" and "HTTP 401" in s["summary_error"] and "Incorrect API key" in s["summary_error"]
+
+
+def test_summarizer_reads_key_from_ssm(pipeline, monkeypatch):
+    monkeypatch.setattr(summarizer, "_api_key", None)
+    ingest.process_batch([header()] + ATTACK)
+    # No parameter yet: the session records why, instead of crashing.
+    assert summarizer.handler({"session_id": "aaa111"}, None) == {"status": "error"}
+    _, s = call_api("GET /v1/sessions/{id}", {"id": "aaa111"})
+    assert summarizer.KEY_PARAMETER in s["summary_error"] and "ParameterNotFound" in s["summary_error"]
+
+    boto3.client("ssm", region_name="us-east-1").put_parameter(
+        Name=summarizer.KEY_PARAMETER, Value="xai-test-value", Type="SecureString")
+    assert summarizer.api_key() == "xai-test-value"

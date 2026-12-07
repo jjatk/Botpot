@@ -209,9 +209,8 @@ async function pageSession(id) {
   const s = await api(`/v1/sessions/${encodeURIComponent(id)}`);
   const summary = {
     done: html`<p class="summary">${s.summary}</p><p class="muted">${s.summary_cached ? "Cached: another session ran the same commands." : s.summary_model || ""}</p>`,
-    pending: html`<p class="muted">Claude is summarizing this session…</p>`,
-    quota_exceeded: html`<p class="muted">Today's Bedrock quota is used up; this session was not summarized.</p>`,
-    refused: html`<p class="muted">The model declined to summarize this session.</p>`,
+    pending: html`<p class="muted">Summarizing this session…</p>`,
+    quota_exceeded: html`<p class="muted">Today's AI summary limit is used up; this session was not summarized.</p>`,
     error: html`<p class="error">Summary failed: ${s.summary_error}</p>`,
   }[s.summary_status] || html`<p class="muted">${s.command_count ? "Summarized when the session ends." : "No commands were run, so there is nothing to summarize."}</p>`;
 

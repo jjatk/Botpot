@@ -8,7 +8,7 @@ Single-table DynamoDB layout (table "botpot-<env>"):
   STAT#<kind>#<yyyy-mm-dd> <value>                   daily counter (count)
   SENSOR                  <region>#<sensor id>       last heartbeat of a sensor
   SUMMARY#<sha256>        METADATA                   cached summary by command fingerprint
-  QUOTA#<name>            <yyyy-mm-dd>               daily Bedrock call counter
+  QUOTA#<name>            <yyyy-mm-dd>               daily AI summary call counter
   OBJECT#<s3 key>         METADATA                   "already processed" marker (TTL)
 
 GSI "gsi1" (gsi1pk = "SESSIONS", gsi1sk = "<start time>#<id>") lists sessions newest first.

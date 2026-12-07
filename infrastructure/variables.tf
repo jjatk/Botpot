@@ -5,7 +5,7 @@ variable "env" {
 }
 
 variable "home_region" {
-  description = "Region for S3, DynamoDB, Lambda, API Gateway, Cognito and Bedrock."
+  description = "Region for S3, DynamoDB, Lambda, API Gateway and Cognito."
   type        = string
   default     = "us-east-1"
 }
@@ -40,20 +40,14 @@ variable "agent_interval_seconds" {
   default     = 30
 }
 
-variable "bedrock_model_id" {
-  description = "Claude model on Amazon Bedrock (bedrock-mantle) that writes session summaries."
+variable "xai_model" {
+  description = "xAI Grok model that writes session summaries (a reasoning model: the request sets reasoning effort low)."
   type        = string
-  default     = "anthropic.claude-opus-5-5"
+  default     = "grok-4.7"
 }
 
-variable "bedrock_fallback_model_id" {
-  description = "Model the summarizer retries on if the main model declines a request."
-  type        = string
-  default     = "anthropic.claude-opus-4-8"
-}
-
-variable "bedrock_daily_limit" {
-  description = "Maximum Bedrock summary calls per day (a cost guard). Cached summaries don't count."
+variable "summary_daily_limit" {
+  description = "Maximum AI summary calls per day (a cost guard). Cached summaries don't count."
   type        = number
   default     = 100
 }

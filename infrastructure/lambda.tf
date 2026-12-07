@@ -1,6 +1,6 @@
 # Three functions share one bundle, built by `python scripts/build_lambda.py`:
 #   ingest      (session-builder) S3 raw/ batch -> DynamoDB sessions, transcripts, stats
-#   summarizer  session transcript -> Claude on Amazon Bedrock -> summary in DynamoDB
+#   summarizer  session transcript -> xAI Grok API -> summary in DynamoDB
 #   api         dashboard REST API behind API Gateway
 # Each has its own role, scoped to what it touches, and may only write to its own log group.
 
@@ -21,6 +21,9 @@ locals {
   })
   summarizer_name = "${local.name}-summarizer"
   ingest_timeout  = 300
+  # SecureString holding the xAI API key. You create it yourself (docs/DEMO.md), so the key
+  # never passes through Terraform or its state file.
+  xai_key_parameter = "/${local.name}/xai-api-key"
 }
 
 # ---------- ingest (session-builder) ----------
@@ -126,10 +129,11 @@ resource "aws_iam_role_policy" "summarizer" {
         Resource = aws_dynamodb_table.botpot.arn
       },
       {
-        # Claude through the Messages API on Bedrock's bedrock-mantle endpoint.
+        # Read the xAI API key. It's encrypted with the AWS managed key aws/ssm, whose key
+        # policy already lets SSM decrypt it for callers in this account.
         Effect   = "Allow"
-        Action   = "bedrock-mantle:CreateInference"
-        Resource = "*"
+        Action   = "ssm:GetParameter"
+        Resource = "arn:aws:ssm:${var.home_region}:${local.account_id}:parameter${local.xai_key_parameter}"
       },
     ]
   })
@@ -147,18 +151,17 @@ resource "aws_lambda_function" "summarizer" {
 
   environment {
     variables = {
-      TABLE_NAME                = aws_dynamodb_table.botpot.name
-      BEDROCK_REGION            = var.home_region
-      BEDROCK_MODEL_ID          = var.bedrock_model_id
-      BEDROCK_FALLBACK_MODEL_ID = var.bedrock_fallback_model_id
-      BEDROCK_DAILY_LIMIT       = tostring(var.bedrock_daily_limit)
+      TABLE_NAME          = aws_dynamodb_table.botpot.name
+      XAI_MODEL           = var.xai_model
+      XAI_KEY_PARAMETER   = local.xai_key_parameter
+      SUMMARY_DAILY_LIMIT = tostring(var.summary_daily_limit)
     }
   }
 
   depends_on = [aws_cloudwatch_log_group.summarizer]
 }
 
-# A failed summary is recorded on the session; don't let async retries spend more Bedrock calls.
+# A failed summary is recorded on the session; don't let async retries spend more API calls.
 resource "aws_lambda_function_event_invoke_config" "summarizer" {
   function_name          = aws_lambda_function.summarizer.function_name
   maximum_retry_attempts = 0
