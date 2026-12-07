@@ -1,6 +1,6 @@
 # Cognito user pool
 resource "aws_cognito_user_pool" "botpot" {
-  name = "botpot-dev-users"
+  name = "${local.name}-users"
 
   username_attributes      = ["email"]
   auto_verified_attributes = ["email"]
@@ -11,7 +11,7 @@ resource "aws_cognito_user_pool" "botpot" {
   }
 }
 
-# Allows the website to connect to Cognito
+# Allows the website to connect to Cognito (public client: authorization code flow + PKCE)
 resource "aws_cognito_user_pool_client" "botpot" {
   name         = "botpot-web-client"
   user_pool_id = aws_cognito_user_pool.botpot.id
@@ -24,15 +24,13 @@ resource "aws_cognito_user_pool_client" "botpot" {
 
   supported_identity_providers = ["COGNITO"]
 
-  callback_urls = ["http://localhost:5173/"]
-  logout_urls   = ["http://localhost:5173/"]
+  callback_urls = ["${var.dashboard_origin}/"]
+  logout_urls   = ["${var.dashboard_origin}/"]
 }
 
 # Cognito login page
-data "aws_caller_identity" "botpot_account" {}
-
 resource "aws_cognito_user_pool_domain" "botpot" {
-  domain                = "botpot-dev-${data.aws_caller_identity.botpot_account.account_id}"
+  domain                = "${local.name}-${local.account_id}"
   user_pool_id          = aws_cognito_user_pool.botpot.id
   managed_login_version = 2
 }

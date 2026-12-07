@@ -1,0 +1,64 @@
+#!/bin/bash
+# Botpot sensor bootstrap (EC2 user data, rendered by Terraform: infrastructure/sensors.tf).
+# Cowrie runs in Docker on non-default ports (2222 SSH, 2223 Telnet). The host's real sshd is
+# turned off; admins use SSM Session Manager instead, so only Cowrie faces the internet.
+set -euxo pipefail
+
+systemctl disable --now sshd.service sshd.socket || true
+
+# 1. The agent goes first: its heartbeats make this sensor visible on the dashboard (as "down"
+#    until Cowrie runs), even if a later step fails. It uploads with the AWS CLI (preinstalled on
+#    the AL2023 AMI; installing it again is a no-op).
+dnf install -y awscli-2 || true
+mkdir -p /opt/botpot /var/lib/botpot-agent
+cat > /opt/botpot/agent.py <<'BOTPOT_AGENT_EOF'
+${agent_py}
+BOTPOT_AGENT_EOF
+
+cat > /etc/systemd/system/botpot-agent.service <<'BOTPOT_UNIT_EOF'
+[Unit]
+Description=Botpot agent: ships Cowrie logs to S3
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=BOTPOT_BUCKET=${bucket}
+Environment=BOTPOT_REGION=${region}
+Environment=BOTPOT_HOME_REGION=${home_region}
+Environment=BOTPOT_INTERVAL=${interval}
+ExecStart=/usr/bin/python3 /opt/botpot/agent.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+BOTPOT_UNIT_EOF
+
+systemctl daemon-reload
+systemctl enable --now botpot-agent
+
+# 2. Docker and Cowrie.
+dnf install -y docker
+systemctl enable --now docker
+
+for attempt in 1 2 3 4 5 6; do
+  docker pull ${cowrie_image} && break
+  sleep 20
+done
+
+docker volume create cowrie-var
+docker volume create cowrie-etc
+docker rm -f cowrie || true
+# Same hardening as Cowrie's own docker-compose.yml (read-only root, no capabilities), plus limits.
+# The container is on Docker's bridge network, and the instance requires IMDSv2 with a hop limit
+# of 1, so nothing inside the container can reach the instance role's credentials.
+docker run -d --name cowrie --restart unless-stopped \
+  -p 2222:2222 -p 2223:2223 \
+  -e COWRIE_TELNET_ENABLED=yes \
+  -e COWRIE_HONEYPOT_HOSTNAME=${hostname} \
+  -v cowrie-var:/cowrie/cowrie-git/var \
+  -v cowrie-etc:/cowrie/cowrie-git/etc \
+  --read-only --tmpfs /tmp:rw,size=16m \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  --memory 512m --pids-limit 256 \
+  ${cowrie_image}

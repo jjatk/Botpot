@@ -1,0 +1,4 @@
+# Bundled into the Lambda zip by scripts/build_lambda.py.
+# boto3/botocore are NOT listed: the Lambda Python runtime already provides them.
+anthropic>=2.17,<3
+maxminddb>=2.6,<4

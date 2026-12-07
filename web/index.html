@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Botpot</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/">Botpot</a>
+    <nav>
+      <a href="#/" data-nav="live">Live</a>
+      <a href="#/stats" data-nav="stats">Stats</a>
+    </nav>
+    <span id="health" class="health"></span>
+    <span class="spacer"></span>
+    <span id="user" class="muted"></span>
+    <button id="auth-button" type="button">Sign in</button>
+  </header>
+
+  <main id="app"><p class="muted">Loading…</p></main>
+
+  <footer class="muted">
+    Observe only: Botpot never attacks back. IP geolocation by <a href="https://db-ip.com">DB-IP</a> (CC BY 4.0).
+  </footer>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
