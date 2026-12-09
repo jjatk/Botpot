@@ -26,9 +26,18 @@ All project code and infrastructure as code are in one repository:
 
 ## Architecture
 
-TODO:
+```mermaid
+flowchart TD
+    Sensor[Cowrie sensor on EC2] -->|SSH and Telnet logs| S3[S3]
+    S3 --> Ingest[Ingest Lambda] --> DB[(DynamoDB)]
+    Ingest --> Summary[Summarizer Lambda + Grok] -->|Summary| DB
+    UI[Dashboard] -->|Sign in| Auth[Cognito]
+    UI -->|Request with token| API[API Gateway + API Lambda] -->|Read sessions| DB
+```
 
-README.md, with:
-Your group name and every member’s name and Pitt email
-An architecture diagram of your deployed system, plus a short description of each component and how requests flow through it
-Links to every repository that holds your project code and infrastructure as code (IaC)
+## Component Descriptions
+
+1. Activity Capture: Cowrie is used to record activity on its fake SSH & Telnet servers.
+2. Recordings: A log agent then sends the recording to S3.
+3. Processing: Each upload triggers the ingest Lambda, which groups events into sessions in DynamoDB. For select sessions, a second Lambda asks Groq for a summary and saves it.
+4. Dashboard: A dashboard user signs in with Cognito. API Gateway checks the user's token, then the API Lambda reads DynamoDB and returns the results to the dashboard.
