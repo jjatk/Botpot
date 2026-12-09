@@ -17,3 +17,6 @@ web/config.js
 __pycache__/
 .pytest_cache/
 .venv/
+
+# Large media (GitHub rejects files > 100 MB)
+*.mp4
